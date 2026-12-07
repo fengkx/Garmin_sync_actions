@@ -31,7 +31,7 @@ export const uploadGarminActivity = async (
     }
     try {
         const upload = await client.uploadActivity(fitFilePath);
-        console.log('upload to garmin activity', upload);
+        if (!options.failOnError) console.log('upload to garmin activity', upload);
     } catch (error) {
         if (options.failOnError) throw error;
         console.log('upload to garmin activity error', error);
@@ -43,7 +43,7 @@ export const uploadGarminActivity = async (
  * @param activityId
  * @param client GarminClientType
  */
-export const downloadGarminActivity = async (activityId, client: GarminClientType): Promise<string> => {
+export const downloadGarminActivity = async (activityId, client: GarminClientType, options: { quiet?: boolean } = {}): Promise<string> => {
     if (!fs.existsSync(DOWNLOAD_DIR)) {
         fs.mkdirSync(DOWNLOAD_DIR);
     }
@@ -54,7 +54,7 @@ export const downloadGarminActivity = async (activityId, client: GarminClientTyp
     const unzipped = await decompress(originZipFile, DOWNLOAD_DIR);
     const unzippedFileName = unzipped?.[0].path;
     const path = baseFilePath + unzippedFileName;
-    console.log('downloadGarminActivity - path:', path)
+    if (!options.quiet) console.log('downloadGarminActivity - path:', path);
     return path;
 };
 

@@ -14,14 +14,17 @@ const networkCodes = new Set([
 ]);
 
 type RequestFailure = {
-    config?: { url?: string; _retry?: boolean };
+    config?: { url?: string; method?: string; _retry?: boolean };
     response?: { status?: number; data?: { error?: string } };
     code?: string;
-    cause?: { code?: string };
+    cause?: { code?: string; syscall?: string };
+    syscall?: string;
 };
 
+const transientReadCodes = new Set(['ETIMEDOUT', 'ECONNABORTED', 'ECONNRESET', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH']);
+
 export class GarminCNFailure extends Error {
-    constructor(message: string, readonly canRenew = false) {
+    constructor(message: string, readonly canRenew = false, readonly retryProfile = false) {
         super(message);
         this.name = 'GarminCNFailure';
     }
@@ -39,10 +42,12 @@ export function preserveGarminCNRequestErrors(http: {
     http.handleResponseError = async (error) => {
         let host: string | undefined;
         let exchange = false;
+        let profile = false;
         try {
             const url = new URL(error?.config?.url ?? '');
             host = url.hostname;
             exchange = url.pathname.endsWith('/exchange/user/2.0');
+            profile = host === 'connectapi.garmin.cn' && url.pathname === '/userprofile-service/socialProfile';
         } catch {
             // No absolute URL available; never log the raw URL.
         }
@@ -50,7 +55,11 @@ export function preserveGarminCNRequestErrors(http: {
         const code = [error?.cause?.code, error?.code].find(value => value && networkCodes.has(value));
         const invalidGrant = exchange && status === 400 && error.response?.data?.error === 'invalid_grant';
         const rejected = invalidGrant || (status === 401 && (exchange || !!error?.config?._retry));
-        const detail = [host, status ? `HTTP ${status}` : undefined, code].filter(Boolean).join(' ');
+        const syscall = [error?.cause?.syscall, error?.syscall].find(value =>
+            value && ['connect', 'getaddrinfo', 'read', 'write'].includes(value));
+        const retryProfile = !status && profile && error.config?.method === 'get' &&
+            !!code && transientReadCodes.has(code);
+        const detail = [host, status ? `HTTP ${status}` : undefined, syscall, code].filter(Boolean).join(' ');
         if (status === 401 && !exchange && !error.config?._retry) {
             try {
                 return await handle(error);
@@ -60,7 +69,7 @@ export function preserveGarminCNRequestErrors(http: {
                 throw new GarminCNFailure(`Garmin CN: OAuth2 refresh failed${detail ? ` after ${detail}` : ''}`);
             }
         }
-        throw new GarminCNFailure(`Garmin CN: ${exchange ? 'OAuth2 exchange' : 'request'} failed${detail ? ` (${detail})` : ''}`, rejected);
+        throw new GarminCNFailure(`Garmin CN: ${exchange ? 'OAuth2 exchange' : profile ? 'profile' : 'request'} failed${detail ? ` (${detail})` : ''}`, rejected, retryProfile);
     };
 }
 
@@ -68,11 +77,21 @@ export async function connectGarminCN<T extends SessionClient>(
     createClient: () => T,
     saved: Session | undefined,
     persist: (tokens: Session, replace: boolean) => Promise<void>,
-    log: (message: string) => void = () => {}
+    log: (message: string) => void = () => {},
+    wait: (ms: number) => Promise<unknown> = ms => new Promise(resolve => setTimeout(resolve, ms))
 ): Promise<T> {
     async function verify(client: T) {
-        if (!(await client.getUserProfile())?.fullName) {
-            throw new GarminCNFailure('Garmin CN: profile verification failed');
+        for (let attempt = 0; ; attempt++) {
+            try {
+                if (!(await client.getUserProfile())?.fullName) {
+                    throw new GarminCNFailure('Garmin CN: profile verification failed');
+                }
+                return;
+            } catch (failure) {
+                if (!(failure instanceof GarminCNFailure && failure.retryProfile) || attempt >= 2) throw failure;
+                log(`Garmin CN: profile transport failed; retry ${attempt + 1}/2`);
+                await wait(750 * (attempt + 1));
+            }
         }
     }
 

@@ -77,7 +77,7 @@ export const syncGarminCN2GarminGlobal = async () => {
     const latestGlobalActStartTime = globalActs[0]?.startTimeLocal ?? '0';
     const latestCnActStartTime = cnActs[0]?.startTimeLocal ?? '0';
     if (latestCnActStartTime === latestGlobalActStartTime) {
-        console.log(`没有要同步的活动内容, 最近的活动:  【 ${cnActs[0]?.activityName ?? '无'} 】, 开始于: 【 ${latestCnActStartTime} 】`);
+        console.log('Garmin sync: no pending activities');
     } else {
         // fix: #18
         _.reverse(cnActs);
@@ -86,14 +86,15 @@ export const syncGarminCN2GarminGlobal = async () => {
             const cnAct = cnActs[i];
             if (cnAct.startTimeLocal > latestGlobalActStartTime) {
                 // 下载佳明原始数据
-                const filePath = await downloadGarminActivity(cnAct.activityId, clientCN);
+                const filePath = await downloadGarminActivity(cnAct.activityId, clientCN, { quiet: true });
                 // 上传到佳明国际区
-                console.log(`本次开始向国际区上传第 ${number2capital(actualNewActivityCount)} 条数据，【 ${cnAct.activityName} 】，开始于 【 ${cnAct.startTimeLocal} 】，活动ID: 【 ${cnAct.activityId} 】`);
+
                 try {
                     await uploadGarminActivity(filePath, clientGlobal, { failOnError: true });
                 } catch {
                     throw new GarminCNFailure('Garmin Global: activity upload failed; stopped before later activities');
                 }
+                console.log(`Garmin sync: uploaded activity ${actualNewActivityCount}`);
                 await new Promise(resolve => setTimeout(resolve, 1000));
                 actualNewActivityCount++;
             }

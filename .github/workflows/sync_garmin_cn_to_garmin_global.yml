@@ -9,21 +9,6 @@ on:
    branches:
      - me
 
-env:
-  # please change to your own config.
-  RQ_COOKIE: ${{ secrets.RQ_COOKIE }}
-  RQ_CSRF_TOKEN: ${{ secrets.RQ_CSRF_TOKEN }}
-  RQ_USERID: ${{ secrets.RQ_USERID }}
-  GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
-  GOOGLE_API_CLIENT_EMAIL: ${{ secrets.GOOGLE_API_CLIENT_EMAIL }}
-  GOOGLE_API_PRIVATE_KEY: ${{ secrets.GOOGLE_API_PRIVATE_KEY }}
-  BARK_KEY: ${{ secrets.BARK_KEY }}
-  GARMIN_USERNAME: ${{ secrets.GARMIN_USERNAME }}
-  GARMIN_PASSWORD: ${{ secrets.GARMIN_PASSWORD }}
-  GARMIN_GLOBAL_USERNAME: ${{ secrets.GARMIN_GLOBAL_USERNAME }}
-  GARMIN_GLOBAL_PASSWORD: ${{ secrets.GARMIN_GLOBAL_PASSWORD }}
-  AESKEY: ${{ secrets.AESKEY }}
-
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -37,8 +22,28 @@ jobs:
           node-version: '24'
           cache: 'yarn'
       - run: yarn
-      - run: yarn sync_cn
+      - id: sync
+        run: yarn sync_cn
         timeout-minutes: 5
+        env:
+          # please change to your own config.
+          RQ_COOKIE: ${{ secrets.RQ_COOKIE }}
+          RQ_CSRF_TOKEN: ${{ secrets.RQ_CSRF_TOKEN }}
+          RQ_USERID: ${{ secrets.RQ_USERID }}
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          GOOGLE_API_CLIENT_EMAIL: ${{ secrets.GOOGLE_API_CLIENT_EMAIL }}
+          GOOGLE_API_PRIVATE_KEY: ${{ secrets.GOOGLE_API_PRIVATE_KEY }}
+          BARK_KEY: ${{ secrets.BARK_KEY }}
+          GARMIN_USERNAME: ${{ secrets.GARMIN_USERNAME }}
+          GARMIN_PASSWORD: ${{ secrets.GARMIN_PASSWORD }}
+          GARMIN_GLOBAL_USERNAME: ${{ secrets.GARMIN_GLOBAL_USERNAME }}
+          GARMIN_GLOBAL_PASSWORD: ${{ secrets.GARMIN_GLOBAL_PASSWORD }}
+          AESKEY: ${{ secrets.AESKEY }}
+      - name: Diagnose failed Garmin CN connection
+        if: ${{ failure() && steps.sync.outcome == 'failure' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: node scripts/probe-garmin-cn.cjs
       - uses: stefanzweifel/git-auto-commit-action@v5
         with:
           commit_message: Save Garmin Session

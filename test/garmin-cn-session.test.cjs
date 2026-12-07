@@ -158,3 +158,44 @@ test('the real CLI entrypoint awaits the sync and handles a rejected promise', a
     assert.deepEqual(failed, [failure.message]);
     assert.equal(barkCalls, 0);
 });
+
+test('retries only transient reads of the CN profile', async () => {
+    const http = { async handleResponseError() { assert.fail('unexpected refresh'); } };
+    preserveGarminCNRequestErrors(http);
+    for (const [url, method, code, retry] of [
+        ['https://connectapi.garmin.cn/userprofile-service/socialProfile?private=1', 'get', 'ETIMEDOUT', true],
+        ['https://connectapi.garmin.cn/userprofile-service/socialProfile', 'get', 'ERR_TLS_CERT_ALTNAME_INVALID', false],
+        ['https://connectapi.garmin.cn/oauth-service/oauth/exchange/user/2.0', 'post', 'ETIMEDOUT', false],
+        ['https://connectapi.garmin.com/userprofile-service/socialProfile', 'get', 'ETIMEDOUT', false]
+    ]) {
+        await assert.rejects(http.handleResponseError({ config: { url, method }, cause: { code, syscall: 'connect' } }),
+            e => e.retryProfile === retry && !e.canRenew && !e.message.includes('private=1'));
+    }
+});
+
+test('profile transport retries are bounded and never reauthenticate or overwrite a session', async () => {
+    const failure = new GarminCNFailure('profile ETIMEDOUT', false, true);
+    const f = fixture({ profileError: failure });
+    const waits = [];
+    await assert.rejects(connectGarminCN(f.create, saved, f.persist, undefined, async ms => { waits.push(ms); }), failure);
+    assert.deepEqual(waits, [750, 1500]);
+    assert.deepEqual(f.events, [['load', 1], ['profile', 1], ['profile', 1], ['profile', 1]]);
+});
+
+test('a successful profile retry continues with the original saved session', async () => {
+    let attempts = 0;
+    let logins = 0;
+    const client = {
+        loadToken() {},
+        async getUserProfile() {
+            if (++attempts === 1) throw new GarminCNFailure('profile ETIMEDOUT', false, true);
+            return { fullName: 'fixture' };
+        },
+        async login() { logins++; },
+        exportToken() { return saved; }
+    };
+    assert.equal(await connectGarminCN(() => client, saved, () => assert.fail('unneeded persist'), undefined,
+        async () => {}), client);
+    assert.equal(attempts, 2);
+    assert.equal(logins, 0);
+});
