@@ -1,0 +1,71 @@
+name: Garmin CN network probe
+on:
+  push:
+    branches: [diag/garmin-cn-connectivity-20261207]
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Compare DNS, TCP, TLS and HTTP
+        shell: bash
+        run: |
+          set -u
+          if [[ -x "${RUNNER_TOOL_CACHE:-}/node/24.22.3/x64/bin/node" ]]; then
+            export PATH="$RUNNER_TOOL_CACHE/node/24.22.3/x64/bin:$PATH"
+          fi
+          node --version
+          route=/userprofile-service/socialProfile
+          cn=connectapi.garmin.cn
+          global=connectapi.garmin.com
+          for host in "$cn" "$global"; do
+            echo "DNS $host"
+            dig +time=3 +tries=1 +short "$host" A
+            dig +time=3 +tries=1 +short "$host" AAAA
+          done
+          probe() {
+            local host="$1" mode="$2" rc=0
+            shift 2
+            echo "$host $mode"
+            curl "$@" --silent --show-error --output /dev/null --connect-timeout 8 --max-time 12 \
+              --write-out 'http=%{response_code} remote=%{remote_ip} dns=%{time_namelookup} tcp=%{time_connect} tls=%{time_appconnect} total=%{time_total}\n' \
+              "https://${host}${route}" || rc=$?
+            echo "curl_exit=$rc"
+          }
+          for round in 1 2; do
+            echo "Round $round"
+            probe "$cn" default
+            probe "$cn" IPv4 -4
+            probe "$global" default
+          done
+          node <<'JS'
+          const https = require('node:https');
+          const host = 'connectapi.garmin.cn';
+          async function probe(mode, family) {
+            await new Promise(resolve => {
+              const start = Date.now();
+              const req = https.get({
+                hostname: host, path: '/userprofile-service/socialProfile',
+                ...(family ? { family } : {})
+              }, res => {
+                console.log('node', mode, 'http=' + res.statusCode,
+                  'family=' + res.socket.remoteFamily, 'ms=' + (Date.now() - start));
+                res.resume();
+                res.once('end', resolve);
+              });
+              const timer = setTimeout(() => req.destroy(Object.assign(new Error(), {code: 'PROBE_DEADLINE'})), 10000);
+              req.once('error', e => {
+                console.log('node', mode, 'code=' + e.code,
+                  'causes=' + (e.errors ?? []).map(x => x.code).join(','),
+                  'ms=' + (Date.now() - start));
+                resolve();
+              });
+              req.once('close', () => clearTimeout(timer));
+            });
+          }
+          (async () => {
+            await probe('default', 0);
+            await probe('IPv4', 4);
+          })();
+          JS
