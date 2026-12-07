@@ -1,6 +1,5 @@
 import { getGaminGlobalClient } from './garmin_global';
 import {
-    AESKEY_DEFAULT,
     GARMIN_MIGRATE_NUM_DEFAULT,
     GARMIN_MIGRATE_START_DEFAULT,
     GARMIN_PASSWORD_DEFAULT,
@@ -10,12 +9,10 @@ import {
 import { downloadGarminActivity, uploadGarminActivity } from './garmin_common';
 import { GarminClientType } from './type';
 import { number2capital } from './number_tricks';
-const core = require('@actions/core');
 import _ from 'lodash';
 import { getSessionFromDB, initDB, saveSessionToDB, updateSessionToDB } from './sqlite';
 
-const CryptoJS = require('crypto-js');
-const fs = require('fs');
+import { connectGarminCN, GarminCNFailure, preserveGarminCNRequestErrors } from './garmin_cn_session';
 
 const { GarminConnect } = require('@gooin/garmin-connect');
 
@@ -27,45 +24,21 @@ const GARMIN_SYNC_NUM = process.env.GARMIN_SYNC_NUM ?? GARMIN_SYNC_NUM_DEFAULT;
 
 export const getGaminCNClient = async (): Promise<GarminClientType> => {
     if (_.isEmpty(GARMIN_USERNAME) || _.isEmpty(GARMIN_PASSWORD)) {
-        const errMsg = '请填写中国区用户名及密码：GARMIN_USERNAME,GARMIN_PASSWORD';
-        core.setFailed(errMsg);
-        return Promise.reject(errMsg);
+        throw new GarminCNFailure('请填写中国区用户名及密码：GARMIN_USERNAME,GARMIN_PASSWORD');
     }
 
-    const GCClient = new GarminConnect({username: GARMIN_USERNAME, password: GARMIN_PASSWORD}, 'garmin.cn');
-
-    try {
-        await initDB();
-
-        const currentSession = await getSessionFromDB('CN');
-        if (!currentSession) {
-            await GCClient.login();
-            await saveSessionToDB('CN', GCClient.exportToken());
-        } else {
-            //  Wrap error message in GCClient, prevent terminate in github actions.
-            try {
-                console.log('GarminCN: login by saved session');
-                await GCClient.loadToken(currentSession.oauth1, currentSession.oauth2);
-            } catch (e) {
-                console.log('Warn: renew  GarminCN Session..');
-                await GCClient.login(GARMIN_USERNAME, GARMIN_PASSWORD);
-                await updateSessionToDB('CN', GCClient.sessionJson);
-            }
-
-        }
-
-        const userInfo = await GCClient.getUserProfile();
-        const { fullName, userName: emailAddress, location } = userInfo;
-        if (!fullName) {
-            throw Error('佳明中国区登录失败')
-        }
-        console.log('Garmin userInfo CN: ', { fullName, emailAddress, location });
-
-        return GCClient;
-    } catch (err) {
-        console.error(err);
-        core.setFailed(err);
-    }
+    await initDB();
+    const saved = await getSessionFromDB('CN');
+    return connectGarminCN(
+        () => {
+            const client = new GarminConnect({ username: GARMIN_USERNAME, password: GARMIN_PASSWORD }, 'garmin.cn');
+            preserveGarminCNRequestErrors(client.client);
+            return client;
+        },
+        saved,
+        (tokens, replace) => replace ? updateSessionToDB('CN', tokens) : saveSessionToDB('CN', tokens),
+        console.log
+    );
 };
 
 export const migrateGarminCN2GarminGlobal = async (count = 200) => {
@@ -96,6 +69,7 @@ export const migrateGarminCN2GarminGlobal = async (count = 200) => {
 export const syncGarminCN2GarminGlobal = async () => {
     const clientCN = await getGaminCNClient();
     const clientGlobal = await getGaminGlobalClient();
+    if (!clientGlobal) throw new GarminCNFailure('Garmin Global: login failed; sync stopped');
 
     let cnActs = await clientCN.getActivities(0, Number(GARMIN_SYNC_NUM));
     const globalActs = await clientGlobal.getActivities(0, 1);
@@ -103,7 +77,7 @@ export const syncGarminCN2GarminGlobal = async () => {
     const latestGlobalActStartTime = globalActs[0]?.startTimeLocal ?? '0';
     const latestCnActStartTime = cnActs[0]?.startTimeLocal ?? '0';
     if (latestCnActStartTime === latestGlobalActStartTime) {
-        console.log(`没有要同步的活动内容, 最近的活动:  【 ${cnActs[0].activityName} 】, 开始于: 【 ${latestCnActStartTime} 】`);
+        console.log(`没有要同步的活动内容, 最近的活动:  【 ${cnActs[0]?.activityName ?? '无'} 】, 开始于: 【 ${latestCnActStartTime} 】`);
     } else {
         // fix: #18
         _.reverse(cnActs);
@@ -115,7 +89,11 @@ export const syncGarminCN2GarminGlobal = async () => {
                 const filePath = await downloadGarminActivity(cnAct.activityId, clientCN);
                 // 上传到佳明国际区
                 console.log(`本次开始向国际区上传第 ${number2capital(actualNewActivityCount)} 条数据，【 ${cnAct.activityName} 】，开始于 【 ${cnAct.startTimeLocal} 】，活动ID: 【 ${cnAct.activityId} 】`);
-                await uploadGarminActivity(filePath, clientGlobal);
+                try {
+                    await uploadGarminActivity(filePath, clientGlobal, { failOnError: true });
+                } catch {
+                    throw new GarminCNFailure('Garmin Global: activity upload failed; stopped before later activities');
+                }
                 await new Promise(resolve => setTimeout(resolve, 1000));
                 actualNewActivityCount++;
             }

@@ -21,7 +21,11 @@ const unzipper = require('unzipper');
  * @param fitFilePath
  * @param client
  */
-export const uploadGarminActivity = async (fitFilePath: string, client: GarminClientType): Promise<void> => {
+export const uploadGarminActivity = async (
+    fitFilePath: string,
+    client: GarminClientType,
+    options: { failOnError?: boolean } = {}
+): Promise<void> => {
     if (!fs.existsSync(DOWNLOAD_DIR)) {
         fs.mkdirSync(DOWNLOAD_DIR);
     }
@@ -29,6 +33,7 @@ export const uploadGarminActivity = async (fitFilePath: string, client: GarminCl
         const upload = await client.uploadActivity(fitFilePath);
         console.log('upload to garmin activity', upload);
     } catch (error) {
+        if (options.failOnError) throw error;
         console.log('upload to garmin activity error', error);
     }
 };
